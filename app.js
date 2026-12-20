@@ -1,4 +1,4 @@
-const K='afisap_v3_final';const D={school:{name:'AFISAP ROYAL ACADEMY',year:'2026/2027',term:'Term 1',head:'',phone:'055 610 4186 / 024 272 7685 / 024 874 3558',email:'afisaproyalacademy@gmail.com',address:'Agogo-Boaso'},students:[],staff:[],classes:[],results:[],attendance:[],teacherAttendance:{},fees:[],feeRecords:[],subjects:['Computing','Creative Arts','English','French','History','Mathematics','R M E','Science','TWI']};let d=JSON.parse(JSON.stringify(D));
+const K='afisap_v3_final';const D={school:{name:'AFISAP ROYAL ACADEMY',year:'2026/2027',term:'Term 1',head:'',phone:'055 610 4186 / 024 272 7685',email:'afisaproyalacademy@gmail.com',address:'Agogo-Boaso'},students:[],staff:[],classes:[],results:[],attendance:[],teacherAttendance:{},fees:[],feeRecords:[],subjects:['Computing','Creative Arts','English','French','History','Mathematics','R M E','Science','TWI']};let d=JSON.parse(JSON.stringify(D));
 const AFISAP_MANAGEMENT_CLASSES = [
   "Nursery 1","Nursery 2","KG 1","KG 2",
   "Class 1","Class 2","Class 3","Class 4","Class 5","Class 6",
@@ -611,24 +611,15 @@ async function afisapSaveReportCardDatesToCloud(year,term,vacationDate,openingDa
     "Last Updated":now
   };
 
-  // Update first so an existing period is edited in place. If it does not yet
-  // exist, create exactly one Academic Settings row for that Year + Term.
-  let result=await afisapCloudPost({
-    action:"update",
-    sheet:"Academic Settings",
-    idField:"Setting ID",
-    idValue:settingId,
-    data
+  // One authenticated Apps Script request performs a batch row update or insert.
+  // This avoids the former update-then-create round trip and per-cell writes.
+  return afisapCloudPost({
+    action:"saveReportCardDatesFast",
+    academicYear:academicYear,
+    term:normalizedTerm,
+    vacationDate:String(vacationDate||"").trim(),
+    openingDate:String(openingDate||"").trim()
   });
-
-  if(!result || result.success!==true){
-    result=await afisapCloudPost({
-      action:"create",
-      sheet:"Academic Settings",
-      data
-    });
-  }
-  return result;
 }
 
 async function afisapResolveStudentName(student){
@@ -1670,7 +1661,7 @@ async function editStaff(staffId){
     <label>Middle/Other Name<input name="middleName" value="${esc((getNameParts(s)).middleName)}"></label>
     <label>Position<select name="position" id="editStaffPosition"><option value="">Select Position</option>${known.map(p=>`<option ${s.position===p?'selected':''}>${p}</option>`).join('')}<option value="Other" ${isOther?'selected':''}>Other</option></select></label>
     <label id="editOtherPositionWrap" style="display:${isOther?'block':'none'}">Other Position<input name="otherPosition" id="editOtherPosition" value="${isOther?esc(s.position):''}" placeholder="Type the position"></label>
-    <label>Assigned Class(es) <small style="display:block;color:#64748b;margin:4px 0">Select 1, 2 or 3 classes. Hold Ctrl while selecting multiple classes on a computer.</small><select name="class" multiple size="6">${afisapStaffClassOptions(s.class)}</select></label>
+    <label>Assigned Class(es) <small style="display:block;color:#64748b;margin:4px 0">Select as many classes as needed. Hold Ctrl (or Cmd on Mac) while selecting multiple classes.</small><select name="class" multiple size="10">${afisapStaffClassOptions(s.class)}</select></label>
     <label>Subject<input name="subject" value="${esc(s.subject||'')}"></label>
     <label>Telephone<input name="phone" value="${esc(s.phone||'')}"></label>
     <label>Appointment Date<input name="appointmentDate" type="date" value="${esc(afisapDateOnly(s.appointmentDate||''))}"></label>
@@ -2496,9 +2487,11 @@ function afisapStaffClassAssignments(value){
   return [...new Set(String(value||"").split(/[,;|\n]+/).map(v=>String(v||"").trim()).filter(Boolean))];
 }
 function afisapSelectedStaffClasses(form){
-  const selected=[...new Set((new FormData(form).getAll("class")||[]).map(v=>String(v||"").trim()).filter(Boolean))];
-  if(selected.length>3)throw new Error("A teacher can be assigned to a maximum of 3 classes.");
-  return selected;
+  // Teachers may be assigned to any number of classes that exist in the Admin
+  // Classes module. Keep the list unique and preserve the selected class names.
+  return [...new Set((new FormData(form).getAll("class")||[])
+    .map(v=>String(v||"").trim())
+    .filter(Boolean))];
 }
 function afisapStaffClassOptions(selectedValue){
   const selected=new Set(afisapStaffClassAssignments(selectedValue).map(v=>v.toLowerCase()));
@@ -4401,7 +4394,9 @@ function buildStudentReportCardHTML(s, term, year){
 
     const ry=String(x.academicYear||x.year||x["Academic Year"]||'').trim();
     const rt=String(x.term||x.Term||'').trim();
-    return (!ry || !reportYear || ry===reportYear) && (!rt || !term || rt===term);
+    const yearKey=v=>{const years=String(v||'').match(/\d{4}/g);return years&&years.length>=2?years[0]+'/'+years[1]:String(v||'').trim().toLowerCase().replace(/\s+/g,'').replace(/[-–—]/g,'/')};
+    const termKey=v=>{const m=String(v||'').trim().match(/(?:term\s*)?([123])/i);return m?'term'+m[1]:String(v||'').trim().toLowerCase().replace(/\s+/g,'')};
+    return (!ry || !reportYear || yearKey(ry)===yearKey(reportYear)) && (!rt || !term || termKey(rt)===termKey(term));
   });
 
   const reportFeeRows=feeRecords.map(r=>{
@@ -4450,7 +4445,7 @@ function buildStudentReportCardHTML(s, term, year){
   // no database/storage fields or calculations are changed here.
   const termDisplay=String(term||'').replace(/^Term\s*/i,'').trim()||String(term||'');
   const schoolWebsite=String(d.school?.website||'www.afisaproyalacademy.com').trim();
-  const schoolPhone=String(d.school?.phone||'055 610 4186 / 024 272 7685 / 024 874 3558').trim();
+  const schoolPhone=String(d.school?.phone||'055 610 4186 / 024 272 7685').split(/[|,;/]+/).map(x=>x.trim()).filter(Boolean).slice(0,2).join(' / ');
   const schoolEmail=String(d.school?.email||'afisaproyalacademy@gmail.com').trim();
   const reportCardDates=afisapGetReportCardDates(year,term);
   const vacationDate=afisapFormatReportCardDate(reportCardDates.vacationDate);
@@ -6177,8 +6172,8 @@ function openStaff(){
       </label>
 
       <label>Assigned Class(es)
-        <small style="display:block;color:#64748b;margin:4px 0">Select 1, 2 or 3 classes. Hold Ctrl while selecting multiple classes on a computer.</small>
-        <select name="class" multiple size="6">
+        <small style="display:block;color:#64748b;margin:4px 0">Select as many classes as needed. Hold Ctrl (or Cmd on Mac) while selecting multiple classes.</small>
+        <select name="class" multiple size="10">
           ${afisapStaffClassOptions("")}
         </select>
       </label>

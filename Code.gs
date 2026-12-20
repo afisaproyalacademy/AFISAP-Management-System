@@ -131,7 +131,7 @@ function afisapDispatchPost_(request){
     'configGet','configSet','adminProfileGet','adminProfileSet',
     'driveUpload','driveGet','driveDelete','driveList',
     'adminGetTeacherLogin','adminSetTeacherCredentials','adminResetTeacherPassword','adminSetTeacherLoginStatus',
-    'feesCommunicationDiagnostic'
+    'feesCommunicationDiagnostic','saveReportCardDatesFast'
   ];
   if(adminOnly.indexOf(action)!==-1){
     const adminSession=afisapRequireSession_(request,'admin');
@@ -168,6 +168,7 @@ function afisapDispatchPost_(request){
       case 'adminResetTeacherPassword': return adminResetTeacherPassword(request);
       case 'adminSetTeacherLoginStatus': return adminSetTeacherLoginStatus(request);
       case 'feesCommunicationDiagnostic': return afisapFeesCommunicationDiagnostic(request);
+      case 'saveReportCardDatesFast': return afisapSaveReportCardDatesFast_(request);
     }
   }
 
@@ -386,19 +387,39 @@ function teacherPortalSchoolInfo(){
   return {name:String(school.name||'AFISAP ROYAL ACADEMY'),motto:String(school.motto||'LEARNING TO LEARN'),academicYear:String(school.year||'2026/2027'),term:String(school.term||'Term 1'),head:String(school.head||'HEAD OF SCHOOL'),phone:String(school.phone||school.phones||'055 610 4186 / 024 272 7685 / 024 874 3558'),email:String(school.email||'afisaproyalacademy@gmail.com'),website:String(school.website||'www.afisaproyalacademy.com'),address:String(school.address||'')};
 }
 function teacherPortalReportCardDates(){
-  const rows=teacherPortalReadUsedRows('Academic Settings');
+  const sheet=teacherPortalExistingSheet('Academic Settings');
+  const lastRow=sheet.getLastRow(),lastCol=sheet.getLastColumn();
   const out={};
-  rows.forEach(r=>{
-    const year=String(r['Academic Year']||'').trim();
-    const term=String(r['Term']||'').trim();
+  if(lastRow<2||lastCol<1)return out;
+  // Use displayed values so date-formatted cells are read consistently even
+  // when Sheets stores them internally as Date objects or serial values.
+  const grid=sheet.getRange(1,1,lastRow,lastCol).getDisplayValues();
+  const norm=v=>String(v||'').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+  const header=grid[0].map(norm);
+  const col=aliases=>header.findIndex(h=>aliases.some(a=>h===norm(a)));
+  const yearCol=col(['Academic Year','AcademicYear','School Year']);
+  const termCol=col(['Term','Academic Term','School Term']);
+  const vacationCol=col(['Vacation Date','VacationDate','Vacating Date','Closing Date']);
+  const openingCol=col(['Opening Date','OpeningDate','Reopening Date','Re-Opening Date','Reopening']);
+  const dateValue=v=>{
+    const raw=String(v||'').trim(); if(!raw)return '';
+    let m=raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if(m)return m[1]+'-'+String(m[2]).padStart(2,'0')+'-'+String(m[3]).padStart(2,'0');
+    m=raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if(m)return m[3]+'-'+String(m[2]).padStart(2,'0')+'-'+String(m[1]).padStart(2,'0');
+    const d=new Date(raw); return !isNaN(d.getTime())?Utilities.formatDate(d,Session.getScriptTimeZone()||'GMT','yyyy-MM-dd'):raw;
+  };
+  const period=v=>{const m=String(v||'').match(/([123])/);return m?'term'+m[1]:norm(v)};
+  grid.slice(1).forEach(row=>{
+    const year=yearCol>=0?String(row[yearCol]||'').trim():'';
+    const term=termCol>=0?String(row[termCol]||'').trim():'';
     if(!year||!term)return;
-    out[year+'|'+term]={
-      vacationDate:String(r['Vacation Date']||'').trim(),
-      openingDate:String(r['Opening Date']||'').trim()
-    };
+    const dates={vacationDate:vacationCol>=0?dateValue(row[vacationCol]):'',openingDate:openingCol>=0?dateValue(row[openingCol]):''};
+    out[year+'|'+term]=dates;
   });
   return out;
 }
+
 function teacherPortalExistingSheet(sheetName){
   if(!ALLOWED_SHEETS.includes(sheetName)) throw new Error('Unauthorized or invalid sheet: '+sheetName);
   const spreadsheet=SpreadsheetApp.openById(SPREADSHEET_ID);
@@ -1037,8 +1058,8 @@ function teacherPortalSaveProfile(request,teacher){
   sheet.getRange(match.rowNumber,1,1,headers.length).setValues([row]);
   return {success:true,profile:teacherPortalProfileFromRow(rowToObject(headers,row)),message:'Profile updated successfully.'};
 }
-function teacherPortalFinancialBundle(teacher){
-  const students=teacherPortalPublicStudentsForTeacher(teacher).filter(s=>s.studentId);
+function teacherPortalFinancialBundle(teacher,suppliedStudents){
+  const students=(Array.isArray(suppliedStudents)?suppliedStudents:teacherPortalPublicStudentsForTeacher(teacher)).filter(s=>s.studentId);
   const normalizedId=v=>String(v||'').trim().toLowerCase();
   const ids=new Set(students.map(s=>normalizedId(s.studentId))),fees=[];
   const allFeeRows=teacherPortalReadUsedRows('Fees');
@@ -1132,6 +1153,33 @@ function teacherPortalAcademicYearKey_(value){
 function teacherPortalClassKey_(value){
   return String(value||'').trim().toLowerCase().replace(/\s+/g,'').replace(/[^a-z0-9]/g,'');
 }
+function teacherPortalTeacherReportDatesKey_(staffId,year,term){
+  return 'AFISAP_TEACHER_REPORT_DATES:'+String(staffId||'').trim()+':'+String(year||'').trim()+':'+String(term||'').trim();
+}
+function teacherPortalTeacherReportCardDates_(staffId){
+  const props=PropertiesService.getScriptProperties().getProperties();
+  const prefix='AFISAP_TEACHER_REPORT_DATES:'+String(staffId||'').trim()+':';
+  const out={};
+  Object.keys(props).forEach(key=>{
+    if(!key.startsWith(prefix))return;
+    const parts=key.slice(prefix.length).split(':');
+    if(parts.length<2)return;
+    try{out[parts[0]+'|'+parts.slice(1).join(':')]=JSON.parse(props[key])}catch(ignore){}
+  });
+  return out;
+}
+function teacherPortalSaveTeacherReportDates_(request,teacher){
+  const year=String(request.academicYear||'').trim(),term=String(request.term||'').trim();
+  const vacationDate=String(request.vacationDate||'').trim(),openingDate=String(request.openingDate||'').trim();
+  if(!year||!term)return {success:false,error:'Select an academic year and term.'};
+  const validDate=v=>!v||/^\\d{4}-\\d{2}-\\d{2}$/.test(v);
+  if(!validDate(vacationDate)||!validDate(openingDate))return {success:false,error:'Enter valid vacation and opening dates.'};
+  const dates={vacationDate:vacationDate,openingDate:openingDate};
+  PropertiesService.getScriptProperties().setProperty(
+    teacherPortalTeacherReportDatesKey_(teacher.staffId,year,term),JSON.stringify(dates)
+  );
+  return {success:true,dates:dates};
+}
 function teacherPortalGet(request){
   try{
     const type=String(request.type||'teachers').trim().toLowerCase();
@@ -1146,6 +1194,8 @@ function teacherPortalGet(request){
     if(!teacherRow)return {success:false,error:'Teacher record not found.'};
     const teacher=teacherPortalPublicTeacher(teacherRow);
     if(!teacher.staffId)return {success:false,error:'Teacher record not found.'};
+
+    if(type==='reportcarddatesave')return teacherPortalSaveTeacherReportDates_(request,teacher);
 
     if(type==='profile'){
       return {success:true,profile:teacherPortalProfileFromRow(teacherRow)};
@@ -1199,6 +1249,36 @@ function teacherPortalGet(request){
         },
         students:students
       };
+    }
+
+    if(type==='reportcarddata'){
+      const requestedIds=[...new Set((Array.isArray(request.studentIds)?request.studentIds:[])
+        .map(v=>String(v||'').trim()).filter(Boolean))];
+      if(!requestedIds.length)return {success:false,error:'At least one student ID is required.'};
+
+      const wantedIds=new Set(requestedIds.map(v=>v.toLowerCase()));
+      const authorizedStudents=teacherPortalPublicStudentsForTeacher(teacher)
+        .filter(s=>s.studentId&&wantedIds.has(String(s.studentId).trim().toLowerCase()));
+      const authorizedIds=new Set(authorizedStudents.map(s=>String(s.studentId).trim().toLowerCase()));
+      if(requestedIds.some(id=>!authorizedIds.has(id.toLowerCase()))){
+        return {success:false,error:'One or more students are outside your assigned classes.'};
+      }
+
+      const year=String(request.academicYear||'').trim();
+      const term=String(request.term||'').trim();
+      const financial=teacherPortalFinancialBundle(teacher,authorizedStudents);
+      const fees=financial.fees.filter(f=>{
+        if(!authorizedIds.has(String(f['Student ID']||'').trim().toLowerCase()))return false;
+        const fy=String(f['Academic Year']||'').trim(),ft=String(f['Term']||'').trim();
+        if(year&&fy&&teacherPortalAcademicYearKey_(fy)!==teacherPortalAcademicYearKey_(year))return false;
+        if(term&&ft&&teacherPortalPeriodKey_(ft)!==teacherPortalPeriodKey_(term))return false;
+        return true;
+      });
+      // Avoid serial Google Drive photo reads during bulk report preparation.
+      const dates=teacherPortalReportCardDates();
+      const teacherDates=teacherPortalTeacherReportCardDates_(teacher.staffId);
+      Object.keys(teacherDates).forEach(key=>{dates[key]=teacherDates[key]});
+      return {success:true,fees:fees,reportCardDates:dates};
     }
 
     const requestedClass=String(request.className||'').trim();
@@ -1359,7 +1439,7 @@ function teacherPortalGet(request){
         results:results,
         attendance:attendance,
         fees:fees,
-        reportCardDates:teacherPortalReportCardDates()
+        reportCardDates:Object.assign(teacherPortalReportCardDates(),teacherPortalTeacherReportCardDates_(teacher.staffId))
       };
     }
 
@@ -2783,6 +2863,72 @@ function afisapRepairFeeStudentLinks(){
   return {success:true,updated:0};
 }
 
+function afisapSaveReportCardDatesFast_(request){
+  const academicYear=String(request.academicYear||'').trim();
+  const rawTerm=String(request.term||'').trim();
+  const vacationDate=String(request.vacationDate||'').trim();
+  const openingDate=String(request.openingDate||'').trim();
+  if(!academicYear)return {success:false,error:'Academic Year is required.'};
+  const termMatch=rawTerm.match(/(?:term\s*)?([123])/i);
+  const term=termMatch?'Term '+termMatch[1]:rawTerm;
+  if(!term)return {success:false,error:'Term is required.'};
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(vacationDate))return {success:false,error:'A valid Vacation Date is required.'};
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(openingDate))return {success:false,error:'A valid Opening Date is required.'};
+
+  const sheet=ensureAcademicSettingsFields();
+  const headers=getHeaders(sheet);
+  const idIndex=headers.indexOf('Setting ID');
+  const yearIndex=headers.indexOf('Academic Year');
+  const termIndex=headers.indexOf('Term');
+  if(idIndex<0||yearIndex<0||termIndex<0)return {success:false,error:'Academic Settings sheet is missing required columns.'};
+
+  const settingId='report-card-dates|'+academicYear+'|'+term;
+  const lastRow=sheet.getLastRow();
+  let targetRow=0,currentRow=null;
+  if(lastRow>=2){
+    const rows=sheet.getRange(2,1,lastRow-1,headers.length).getValues();
+    const periodKey=v=>String(v||'').trim().toLowerCase().replace(/\s+/g,'');
+    for(let i=0;i<rows.length;i++){
+      const row=rows[i];
+      const sameId=String(row[idIndex]||'').trim()===settingId;
+      const samePeriod=periodKey(row[yearIndex])===periodKey(academicYear)&&
+        teacherPortalPeriodKey_(row[termIndex])===teacherPortalPeriodKey_(term);
+      if(sameId||samePeriod){targetRow=i+2;currentRow=row;break;}
+    }
+  }
+  if(!targetRow){
+    targetRow=lastRow+1;
+    currentRow=new Array(headers.length).fill('');
+  }
+
+  const output=currentRow.slice();
+  const values={
+    'Setting ID':settingId,
+    'Academic Year':academicYear,
+    'Term':term,
+    'Vacation Date':vacationDate,
+    'Opening Date':openingDate,
+    'Last Updated':new Date().toISOString()
+  };
+  headers.forEach((header,index)=>{
+    if(Object.prototype.hasOwnProperty.call(values,header))output[index]=values[header];
+  });
+  sheet.getRange(targetRow,1,1,headers.length).setValues([output]);
+
+  return {
+    success:true,
+    message:'Report Card Dates saved successfully.',
+    record:{
+      'Setting ID':settingId,
+      'Academic Year':academicYear,
+      'Term':term,
+      'Vacation Date':vacationDate,
+      'Opening Date':openingDate,
+      'Last Updated':values['Last Updated']
+    }
+  };
+}
+
 function ensureAcademicSettingsFields(){
   const sheet=getAllowedSheet('Academic Settings');
   const required=['Setting ID','Academic Year','Term','Vacation Date','Opening Date','Last Updated'];
@@ -3310,11 +3456,11 @@ function authLogin(request){
   const email=normalizeAdminEmail(request&&request.email);
   const password=String(request&&request.password||'');
   if(!afisapRateLimit_('admin-login|'+email))return {success:false,error:'Too many login attempts. Please wait and try again.'};
-  if(!isAllowedAdminEmail(email))return {success:false,error:'Invalid email address or password.'};
+  if(!isAllowedAdminEmail(email))return {success:true,authenticated:false,error:'Invalid email address or password.'};
   const key='AFISAP_AUTH_'+email;
   const stored=PropertiesService.getScriptProperties().getProperty(key);
   if(!stored)return {success:false,error:'Administrator password has not been initialized. Use Forgot Password to receive a verification code.'};
-  if(!afisapVerifyPasswordRecord_(password,stored))return {success:false,error:'Invalid email address or password.'};
+  if(!afisapVerifyPasswordRecord_(password,stored))return {success:true,authenticated:false,error:'Invalid email address or password.'};
 
   // Upgrade any legacy unsalted hash after a successful login.
   try{JSON.parse(stored)}catch(e){afisapSetPasswordProperty_(key,password);}

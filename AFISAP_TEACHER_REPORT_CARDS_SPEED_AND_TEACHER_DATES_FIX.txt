@@ -1,0 +1,34 @@
+AFISAP TEACHER REPORT CARDS - SPEED AND TEACHER-CONTROLLED DATES
+
+Changes in this update:
+1. Teacher Portal Vacation Date and Opening Date inputs are enabled.
+2. The teacher can set dates for the selected academic year and term.
+3. Dates are saved against the authenticated teacher's Staff ID in Apps Script
+   Script Properties, so they persist across sessions and are isolated by teacher,
+   academic year, and term.
+4. Teacher-specific dates are merged into the report data and take precedence
+   over administrator Academic Settings dates for that teacher's report cards.
+5. The old administrator-only instruction beneath the date inputs was removed.
+6. Bulk report preparation no longer reads every student's Drive passport photo
+   serially. This removes the repeated Drive calls that were causing long waits.
+   Existing photos already cached in the portal are still used; cards are rendered
+   without a photo if one is not already cached.
+7. Print actions still open the preview window immediately; date persistence runs
+   in parallel and local date values are retained for the current print operation.
+
+Deployment:
+- Replace Code.gs in Apps Script, save, and deploy a new web-app version.
+- Replace teacher-portal/teacher.js on the hosted site.
+- Hard-refresh the Teacher Portal.
+- Open Report Cards, select the academic year and term, enter Vacation Date and
+  Opening Date, and wait for the saved confirmation before printing.
+- Test individual, selected, and full-class report-card printing.
+
+Validation:
+- teacher-portal/teacher.js passed Node syntax validation.
+- Code.gs passed Node syntax validation.
+- ZIP archive integrity is checked after packaging.
+
+Note:
+These changes are code-level only. They have not been deployed to the live Apps
+Script project or tested against the live Google Sheets workbook.

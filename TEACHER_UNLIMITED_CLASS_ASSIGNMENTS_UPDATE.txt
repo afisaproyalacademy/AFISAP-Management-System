@@ -1,0 +1,21 @@
+AFISAP TEACHER CLASS ASSIGNMENT UPDATE
+
+Updated active admin interface file:
+- app.js
+
+Changes:
+- Removed the maximum-of-3 class validation from afisapSelectedStaffClasses().
+- Updated Add Teacher / Staff and Edit Teacher / Staff instructions to allow any number of selected classes.
+- Increased the multi-select display size from 6 to 10 rows for easier selection.
+
+Existing integration verified:
+- app.js saves selected class names as a comma-separated value in the Teachers sheet's Class field.
+- Code.gs already splits comma-separated teacher class assignments into an array.
+- Code.gs already builds the teacher's authorized student roster from all assigned classes.
+- teacher-portal/teacher.js already uses the returned teacher.classes array and displays the students returned by the server.
+
+Therefore Code.gs and teacher-portal/teacher.js did not require changes for this requested update.
+
+Deployment:
+Replace the existing app.js in the deployed Admin Portal with this updated app.js.
+No Google Apps Script Code.gs deployment is required for the unlimited-class assignment change.

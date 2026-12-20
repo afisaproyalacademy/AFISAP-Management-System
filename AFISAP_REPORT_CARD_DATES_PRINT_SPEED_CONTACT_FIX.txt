@@ -1,0 +1,22 @@
+AFISAP ROYAL ACADEMY - REPORT CARD HOTFIX
+
+Changes in this package:
+1. Teacher Portal report-card date retrieval now reads Academic Settings using normalized header names and displayed cell values. It recognizes Vacation Date / Vacating Date / Closing Date and Opening Date / Reopening Date variants, and normalizes common date formats.
+2. Teacher Portal report-card data request now returns authorized student photos in the same request as fees and report-card dates. This avoids one separate server request per student during bulk report printing.
+3. Teacher Portal marks selected students with no photo as already checked, preventing unnecessary per-student photo requests.
+4. The report preview loading screen displays the school logo and an animated spinner while the report data is prepared.
+5. Admin and Teacher report-card headers display only the first two configured school phone numbers. The official display defaults are 055 610 4186 and 024 272 7685.
+
+DEPLOYMENT:
+- Replace Code.gs in the Apps Script project, save, and deploy a NEW web-app version.
+- Replace app.js in the website repository/deployment.
+- Replace teacher-portal/teacher.js in the website repository/deployment.
+- Ensure Admin and Teacher portals use the same current Apps Script deployment URL.
+- Hard-refresh both portals after deployment.
+
+DATE CHECK:
+The report-card dates are retrieved from the Academic Settings sheet. Verify the row for the exact Academic Year and Term selected on the report card. The sheet must contain Academic Year, Term, Vacation Date and Opening Date (or recognized equivalent headers), and both dates must be populated. The code changes cannot populate missing spreadsheet values.
+
+VALIDATION:
+JavaScript syntax checks passed for app.js, teacher-portal/teacher.js and Code.gs (checked as JavaScript). ZIP integrity checked after packaging.
+Live Google Apps Script deployment and live spreadsheet values were not accessible for testing from this environment.
