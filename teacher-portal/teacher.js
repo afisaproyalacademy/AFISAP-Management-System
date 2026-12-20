@@ -457,15 +457,34 @@ function teacherReportDateStorageKey(year,term){
 }
 function teacherReportDates(year,term){
  const key=String(year||"").trim()+"|"+String(term||"").trim();
- const adminDates=state.reportCardDates?.[key]||{vacationDate:"",openingDate:""};
- return {vacationDate:String(adminDates.vacationDate||"").trim(),openingDate:String(adminDates.openingDate||"").trim()};
+ let adminDates=state.reportCardDates?.[key]||null;
+ if(!adminDates){
+   const wantedYear=teacherFeeYearKey(year),wantedTerm=teacherTermKey(term);
+   const match=Object.entries(state.reportCardDates||{}).find(([storedKey])=>{
+     const parts=String(storedKey||"").split("|");
+     return teacherFeeYearKey(parts[0])===wantedYear&&teacherTermKey(parts.slice(1).join("|"))===wantedTerm;
+   });
+   if(match)adminDates=match[1];
+ }
+ adminDates=adminDates||{};
+ const normalizeDate=v=>{const raw=String(v||"").trim();if(!raw)return"";const m=raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);if(m)return m[1]+"-"+String(m[2]).padStart(2,"0")+"-"+String(m[3]).padStart(2,"0");return raw};
+ return {vacationDate:normalizeDate(adminDates.vacationDate||adminDates["Vacation Date"]||adminDates["Closing Date"]||""),openingDate:normalizeDate(adminDates.openingDate||adminDates["Opening Date"]||adminDates["Reopening Date"]||"")};
 }
-function teacherSaveReportDates(year,term,vacationDate,openingDate){
- return teacherReportDates(year,term);
+async function teacherSaveReportDates(year,term,vacationDate,openingDate){
+ const key=String(year||"").trim()+"|"+String(term||"").trim();
+ const dates={vacationDate:String(vacationDate||"").trim(),openingDate:String(openingDate||"").trim()};
+ state.reportCardDates={...(state.reportCardDates||{}),[key]:dates};
+ try{
+   const saved=await api("reportcarddatesave",{academicYear:year,term,vacationDate:dates.vacationDate,openingDate:dates.openingDate});
+   if(!saved?.success)throw new Error(saved?.error||"The report-card dates could not be saved.");
+   state.reportCardDates={...(state.reportCardDates||{}),[key]:saved.dates||dates};
+   setStatus("Vacation and opening dates saved.");
+   return true;
+ }catch(error){setStatus(error.message||"Could not save report-card dates.",true);return false}
 }
 function teacherReportOverallRemark(total,max){return max?(total/max>=.8?"Very Good (2)":total/max>=.7?"Good (3)":"Needs Improvement"):"Needs Improvement"}
 async function ensureTeacherReportPhoto(student){
- if(!student)return"";const sid=String(student.studentId||"");if(state.photos[sid])return state.photos[sid];
+ if(!student)return"";const sid=String(student.studentId||"");if(Object.prototype.hasOwnProperty.call(state.photos,sid))return state.photos[sid]||"";
  try{const r=await api("studentphoto",{staffId:state.teacher.staffId,studentId:sid});if(r?.success&&r.fileData){state.photos[sid]=`data:${r.mimeType||"image/jpeg"};base64,${r.fileData}`;return state.photos[sid]}}catch(e){}
  return""
 }
@@ -500,7 +519,7 @@ async function teacherBuildOfficialReportHtml(student,year,term){
    return `<tr><td>${esc(exactFeeItem||"Unspecified Fee Item")}</td><td>GHS ${(Number.isFinite(amount)?amount:0).toFixed(2)}</td></tr>`;
  }).join("");
  const feeTotal=fees.reduce((s,f)=>s+(Number.isFinite(Number(f["Amount Due"]||0))?Number(f["Amount Due"]||0):0),0);
- const photo=await ensureTeacherReportPhoto(student),dates=teacherReportDates(year,term),termDisplay=String(term||"").replace(/^Term\s*/i,"").trim()||String(term||"");
+ const photo=state.photos[String(student.studentId||"")]||"",dates=teacherReportDates(year,term),termDisplay=String(term||"").replace(/^Term\s*/i,"").trim()||String(term||"");
  const logo=new URL("../afisap_royal_academy_logo.png",window.location.href).href,signature=new URL("../afisap_headmaster_signature.png",window.location.href).href,masterCss=new URL("../styles.css",window.location.href).href;
  const teacherRemarks=String(student.teacherRemarks||"").trim();
  const promotionStatus=String(student.promotionStatus||"").trim().toLowerCase(),promotionTerm3=/^(term\s*3|3|third\s*term)$/i.test(String(term||"").trim());
@@ -508,7 +527,7 @@ async function teacherBuildOfficialReportHtml(student,year,term){
  const reportNoOnRoll=historicalClass?new Set((state.results||[]).filter(r=>String(r["Academic Year"]||"").trim()===String(year||"").trim()&&String(r.Term||r["Term"]||"").trim().toLowerCase().replace(/\s+/g,"")===String(term||"").trim().toLowerCase().replace(/\s+/g,"")&&String(r.Class||r["Class"]||"").trim().toLowerCase()===String(cls||"").toLowerCase()).map(r=>String(r["Student ID"]||"").trim()).filter(Boolean)).size:teacherReportNoOnRoll(student);
  const html=`<div class="report-print-sheet afisap-official-report-card">
    <img class="report-card-watermark" src="${logo}" alt="" aria-hidden="true">${numericRank?`<div class="report-position-watermark" aria-hidden="true">${esc(numericRank)}</div>`:""}
-   <div class="official-report-header"><img class="official-report-logo" src="${logo}" alt="AFISAP Royal Academy"><div class="official-report-school"><h1>${esc(state.school.name||"AFISAP ROYAL ACADEMY")}</h1><div class="official-report-motto">${esc(state.school.motto||"LEARNING TO LEARN")}</div><div class="official-report-phones">${esc(state.school.phone||"055 610 4186 / 024 272 7685 / 024 874 3558")}</div><div class="official-report-contact">${esc(state.school.email||"afisaproyalacademy@gmail.com")} &nbsp; | &nbsp; ${esc(state.school.website||"www.afisaproyalacademy.com")}</div></div><div class="official-report-student-photo report-photo">${photo?`<img src="${photo}" alt="Student Passport Photo">`:'<span>No Photo</span>'}</div></div>
+   <div class="official-report-header"><img class="official-report-logo" src="${logo}" alt="AFISAP Royal Academy"><div class="official-report-school"><h1>${esc(state.school.name||"AFISAP ROYAL ACADEMY")}</h1><div class="official-report-motto">${esc(state.school.motto||"LEARNING TO LEARN")}</div><div class="official-report-phones">${esc(String(state.school.phone||"055 610 4186 / 024 272 7685").split(/[|,;/]+/).map(x=>x.trim()).filter(Boolean).slice(0,2).join(" / "))}</div><div class="official-report-contact">${esc(state.school.email||"afisaproyalacademy@gmail.com")} &nbsp; | &nbsp; ${esc(state.school.website||"www.afisaproyalacademy.com")}</div></div><div class="official-report-student-photo report-photo">${photo?`<img src="${photo}" alt="Student Passport Photo">`:'<span>No Photo</span>'}</div></div>
    <table class="official-report-period-table"><tr><th>Academic Year: <strong>${esc(year||state.school.academicYear||"")}</strong></th><th>Term: <strong>${esc(termDisplay)}</strong></th></tr><tr><td>Vacation Date: <strong>${esc(teacherReportFormatDate(dates.vacationDate)||"—")}</strong></td><td>Opening Date: <strong>${esc(teacherReportFormatDate(dates.openingDate)||"—")}</strong></td></tr></table>
    <table class="official-report-student-info"><tr><th colspan="4">Student &amp; Class Information</th></tr><tr><td class="official-label">Name:</td><td class="official-value official-student-name">${esc(student.name)}</td><td class="official-label">Roll No.:</td><td class="official-value">${esc(student.rollNo||"—")}</td></tr><tr><td class="official-label">Class:</td><td class="official-value">${esc(cls)}</td><td class="official-label">No. on Roll:</td><td class="official-value">${esc(reportNoOnRoll)}</td></tr><tr><td class="official-label">Student ID:</td><td class="official-value">${esc(student.studentId)}</td><td class="official-label">Gender:</td><td class="official-value">${esc(student.gender||"—")}</td></tr><tr><td class="official-label">Date of Birth:</td><td class="official-value">${esc(teacherReportFormatDate(student.dateOfBirth)||"—")}</td><td class="official-label">Admission Date:</td><td class="official-value">${esc(teacherReportFormatDate(student.admissionDate)||"—")}</td></tr><tr><td class="official-label">Guardian:</td><td class="official-value">${esc(student.guardian||"—")}</td><td class="official-label">Guardian Contact:</td><td class="official-value">${esc(student.guardianContact||"—")}</td></tr>${student.guardianEmail||student.address?`<tr><td class="official-label">${student.guardianEmail?'Guardian Email:':'Address:'}</td><td class="official-value">${esc(student.guardianEmail||student.address)}</td><td class="official-label">${student.guardianEmail&&student.address?'Address:':''}</td><td class="official-value">${esc(student.guardianEmail&&student.address?student.address:'')}</td></tr>`:""}</table>
    <table class="official-report-results"><thead><tr><th>Subject</th><th>Class Score</th><th>Exam Score</th><th>Total Marks</th><th>Position</th><th>Remarks</th></tr></thead><tbody>${rows}<tr class="official-overall-row"><th>OVERALL</th><td></td><td></td><th>${total}/${max}</th><th>Position: ${esc(overallPosition)}</th><th>${esc(teacherReportOverallRemark(total,max))}</th></tr></tbody></table>
@@ -522,18 +541,66 @@ async function teacherBuildOfficialReportHtml(student,year,term){
 }
 
 async function openTeacherReportCards(studentIds,year,term,title="AFISAP Royal Academy Report Cards"){
- const ids=[...new Set((studentIds||[]).map(String).filter(Boolean))],students=ids.map(studentById).filter(Boolean);
- if(!students.length){alert("Select at least one authorized student.");return}
- const allowed=new Set(classes().map(x=>String(x).trim().toLowerCase()));
- if(students.some(s=>!allowed.has(String(s.className||"").trim().toLowerCase()))){alert("Unauthorized class report access.");return}
- setStatus(`Preparing ${students.length} official report card${students.length===1?"":"s"}…`);
- try{
-  const reports=[];for(const student of students)reports.push(await teacherBuildOfficialReportHtml(student,year,term));
-  const masterCss=new URL("../styles.css",window.location.href).href,w=window.open("","_blank","width=1000,height=900");
-  if(!w)throw new Error("Please allow pop-ups to print report cards.");
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><link rel="stylesheet" href="${masterCss}"><style>html,body{margin:0;padding:0;background:#eef2f6}body{padding:12px 0}.report-print-sheet.afisap-official-report-card{position:relative!important;overflow:hidden!important;margin:0 auto 12px!important}.report-card-watermark{position:absolute!important;left:50%!important;top:53%!important;transform:translate(-50%,-50%)!important;z-index:0!important;pointer-events:none!important}.official-report-student-photo{overflow:hidden!important;background:#f8f8f8!important}.official-report-student-photo img{display:block!important;width:100%!important;height:100%!important;object-fit:cover!important;object-position:center top!important}.bulk-print-actions{text-align:center;padding:8px}.bulk-print-actions button{padding:10px 18px;border:0;border-radius:8px;background:#0b3a71;color:#fff;font-weight:700}@page{size:A4 portrait;margin:0}@media print{html,body{background:#fff!important;margin:0!important;padding:0!important}.bulk-print-actions{display:none!important}.report-print-sheet.afisap-official-report-card{margin:0!important;padding-top:3.5mm!important;break-after:page!important;page-break-after:always!important;break-inside:avoid!important;page-break-inside:avoid!important}.report-print-sheet.afisap-official-report-card:last-child{break-after:auto!important;page-break-after:auto!important}.afisap-official-report-card .official-report-header{margin-top:0!important}}</style></head><body><div class="bulk-print-actions"><button onclick="window.print()">Print Report${students.length===1?"":"s"}</button></div>${reports.join("")}</body></html>`);
-  w.document.close();await teacherWaitForPrintImages(w.document,20000);if(w.document.fonts&&w.document.fonts.ready){try{await w.document.fonts.ready}catch(e){}}setStatus("");
- }catch(e){setStatus(e.message,true)}
+  const ids=[...new Set((studentIds||[]).map(String).filter(Boolean))],students=ids.map(studentById).filter(Boolean);
+  if(!students.length){alert("Select at least one authorized student.");return}
+  const allowed=new Set(classes().map(x=>String(x).trim().toLowerCase()));
+  if(students.some(s=>!allowed.has(String(s.className||"").trim().toLowerCase()))){alert("Unauthorized class report access.");return}
+
+  // Open the print window synchronously from the user's click. This prevents
+  // popup blockers from delaying or silently cancelling the preview.
+  const w=window.open("","_blank","width=1000,height=900");
+  if(!w){alert("Please allow pop-ups to print report cards.");return}
+  w.document.open();
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>
+    body{font:15px Arial,sans-serif;padding:28px;color:#334155}
+    .loading{max-width:520px;margin:12vh auto;text-align:center;padding:28px;border:1px solid #dbe3ec;border-radius:14px}
+    .loading img{width:84px;height:84px;object-fit:contain;margin-bottom:12px}.loading-spinner{width:30px;height:30px;border:4px solid #e5e7eb;border-top-color:#d5a316;border-radius:50%;animation:afisapspin .8s linear infinite;margin:16px auto 0}@keyframes afisapspin{to{transform:rotate(360deg)}}
+  </style></head><body><div class="loading"><img src="${new URL("../afisap_royal_academy_logo.png",window.location.href).href}" alt=""><h2>Preparing Report Cards</h2><p>Loading the latest school fees and report-card dates…</p><div class="loading-spinner" aria-label="Loading"></div></div></body></html>`);
+  w.document.close();
+
+  setStatus(`Preparing ${students.length} official report card${students.length===1?"":"s"}…`);
+  try{
+    // Fetch the selected students' assessed fees and the Admin-controlled
+    // Vacation/Opening dates in ONE lightweight request, regardless of the
+    // portal section from which printing was started.
+    const reportData=await api("reportcarddata",{
+      studentIds:ids,
+      academicYear:String(year||state.school.academicYear||"").trim(),
+      term:String(term||state.school.term||"").trim()
+    });
+    if(!reportData?.success)throw new Error(reportData?.error||"Report-card fees and dates could not be loaded.");
+    state.reportFees=Array.isArray(reportData.fees)?reportData.fees:[];
+    state.reportCardDates={...(reportData.reportCardDates||{}),...(state.reportCardDates||{})};
+    // Build each card concurrently; photos arrive in the same authorized
+    // report-data request instead of one extra server round-trip per student. Passport-photo retrieval no longer blocks
+    // every later student in a large class.
+    const reports=await Promise.all(students.map(student=>teacherBuildOfficialReportHtml(student,year,term)));
+    const masterCss=new URL("../styles.css",window.location.href).href;
+    w.document.open();
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><link rel="stylesheet" href="${masterCss}"><style>
+      html,body{margin:0;padding:0;background:#eef2f6}
+      body{padding:12px 0}
+      .report-print-sheet.afisap-official-report-card{position:relative!important;overflow:hidden!important;margin:0 auto 12px!important}
+      .report-card-watermark{position:absolute!important;left:50%!important;top:53%!important;transform:translate(-50%,-50%)!important;z-index:0!important;pointer-events:none!important}
+      .official-report-student-photo{overflow:hidden!important;background:#f8f8f8!important}
+      .official-report-student-photo img{display:block!important;max-width:100%!important}
+      @media print{html,body{background:#fff!important;padding:0!important}.report-print-sheet{break-after:page;page-break-after:always}.report-print-sheet:last-child{break-after:auto;page-break-after:auto}}
+    </style></head><body>${reports.join('<div class="bulk-report-page-break"></div>')}</body></html>`);
+    w.document.close();
+
+    // Let the preview appear immediately. Image/font readiness is handled in
+    // the background rather than holding the Teacher Portal in a loading state.
+    teacherWaitForPrintImages(w.document,8000).catch(()=>{});
+    if(w.document.fonts?.ready)w.document.fonts.ready.catch(()=>{});
+    setStatus("");
+  }catch(e){
+    setStatus(e.message,true);
+    try{
+      w.document.open();
+      w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Report Card Error</title></head><body style="font:15px Arial;padding:30px"><h2>Report card could not be prepared</h2><p>${esc(e?.message||"Please try again.")}</p></body></html>`);
+      w.document.close();
+    }catch(_){}
+  }
 }
 async function printTeacherResults(sid,year,term){return openTeacherReportCards([sid],year,term,"AFISAP Royal Academy Report Card")}
 
@@ -1219,7 +1286,7 @@ async function openTeacherStudentFeesPreview(){
    await teacherFeeCompletePrintLoader();
    const w=window.open("","_blank","width=1400,height=900");
    if(!w)throw new Error("Please allow pop-ups to open the student fee print preview.");
-   const phone=school.phone||"055 610 4186 / 024 272 7685 / 024 874 3558";
+   const phone=school.phone||"055 610 4186 / 024 272 7685";
    const email=school.email||"afisaproyalacademy@gmail.com";
    const website=school.website||"www.afisaproyalacademy.com";
    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Student Financial Records - ${esc(student.name)}</title><style>
@@ -1263,7 +1330,7 @@ async function openTeacherClassFeesPreview(){
    const studentsWithFees=new Set(fees.map(f=>teacherFeeIdKey(teacherFeeStudentId(f))).filter(Boolean)).size;
    const school={...state.school};
    const logo=new URL("../afisap_royal_academy_logo.png",window.location.href).href;
-   const phone=school.phone||"055 610 4186 / 024 272 7685 / 024 874 3558";
+   const phone=school.phone||"055 610 4186 / 024 272 7685";
    const email=school.email||"afisaproyalacademy@gmail.com";
    const website=school.website||"www.afisaproyalacademy.com";
    await teacherFeeCompletePrintLoader();
@@ -1401,7 +1468,7 @@ function renderReports(){
  let sid=String(window.rrStudent||"");if(!list.some(s=>s.studentId===sid))sid=list[0]?.studentId||"";window.rrStudent=sid;
  const dates=teacherReportDates(year,term),checks=list.map(s=>`<label class="report-student-check"><input class="report-bulk-check" type="checkbox" value="${esc(s.studentId)}"><span><b>${esc(s.name)}</b><small>${esc(s.studentId)} · ${esc(s.className)}</small></span></label>`).join("");
  $("#app").innerHTML=`<section class="welcome"><h2>📊 Report Cards</h2><p>Generate individual student reports, bulk report cards, or complete class reports using the official AFISAP report-card design.</p></section>
- <section class="panel"><h3>Academic Reports</h3><div class="filters"><div class="control"><label>Assigned Class</label><select id="qClass">${opts(classes(),cls)}</select></div><div class="control"><label>Academic Year</label><select id="qYear">${opts(academicYears(),year)}</select></div><div class="control"><label>Term</label><select id="qTerm">${opts(termOptions(),term)}</select></div><div class="control"><label>Vacation Date</label><input id="qVacationDate" type="date" value="${esc(dates.vacationDate||"")}" disabled></div><div class="control"><label>Opening Date</label><input id="qOpeningDate" type="date" value="${esc(dates.openingDate||"")}" disabled></div></div><p class="muted">Vacation Date and Opening Date are controlled by the Administrator and loaded from the official Google Sheets Academic Settings record.</p></section>
+ <section class="panel"><h3>Academic Reports</h3><div class="filters"><div class="control"><label>Assigned Class</label><select id="qClass">${opts(classes(),cls)}</select></div><div class="control"><label>Academic Year</label><select id="qYear">${opts(academicYears(),year)}</select></div><div class="control"><label>Term</label><select id="qTerm">${opts(termOptions(),term)}</select></div><div class="control"><label>Vacation Date</label><input id="qVacationDate" type="date" value="${esc(dates.vacationDate||"")}"></div><div class="control"><label>Opening Date</label><input id="qOpeningDate" type="date" value="${esc(dates.openingDate||"")}"></div></div><p class="muted">Set the vacation and reopening dates for this academic year and term. The dates will be saved to your teacher account and printed on your report cards.</p></section>
  <section class="panel"><h3>Individual Report Card</h3><div class="control"><label>Select Student</label><select id="qStudent">${list.map(s=>`<option value="${esc(s.studentId)}"${s.studentId===sid?" selected":""}>${esc(s.name)} — ${esc(s.studentId)}</option>`).join("")}</select></div><div class="actions"><button id="printIndividualReport" class="btn primary">Print Individual Report Card</button></div></section>
  <section class="panel"><h3>Bulk Report Cards</h3><div class="actions"><button id="selectAllReports" class="btn secondary">Select All</button><button id="clearAllReports" class="btn secondary">Clear All</button><button id="printSelectedReports" class="btn primary">Print Selected Report Cards</button></div><div class="report-student-grid">${checks||'<div class="empty">No assigned students.</div>'}</div></section>
  <section class="panel"><h3>Class Results</h3><p>Print one official report-card page for every student in ${esc(cls||"your assigned class")}.</p><div class="actions"><button id="printClassReports" class="btn primary">Print Class Reports</button></div></section>`;
@@ -1415,7 +1482,7 @@ function renderReports(){
    renderReports();
  }});
  const saveSelectedDates=()=>{
-   teacherSaveReportDates(year,term,$("#qVacationDate")?.value||"",$("#qOpeningDate")?.value||"");
+   return teacherSaveReportDates(year,term,$("#qVacationDate")?.value||"",$("#qOpeningDate")?.value||"");
  };
  $("#qVacationDate")?.addEventListener("change",saveSelectedDates);
  $("#qOpeningDate")?.addEventListener("change",saveSelectedDates);
