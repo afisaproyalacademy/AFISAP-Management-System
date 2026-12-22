@@ -90,19 +90,21 @@ function teacherSelectedResultSubject(){
 }
 
 function teacherReportSubjectsForStudent(sid,year,term){
- const fixed=OFFICIAL_REPORT_SUBJECTS.filter(subject=>teacherResultKey(subject)!=="other");
- const customSubjects=[];
+ // A student's report card must contain only subjects actually saved for that
+ // student in Results & Marks for the selected academic year and term.
+ // Do not seed the report with the global official-subject list.
+ const subjects=[],seen=new Set();
  state.results.forEach(result=>{
    if(String(result["Student ID"]||"").trim()!==String(sid||"").trim())return;
    if(!teacherPeriodMatches(result,year,term))return;
    const subject=teacherCanonicalSubject(result["Subject"]);
-   if(!subject)return;
+   if(!subject||teacherResultKey(subject)==="other")return;
    const key=teacherSubjectKey(subject);
-   if(fixed.some(item=>teacherSubjectKey(item)===key))return;
-   if(teacherResultKey(subject)==="other")return;
-   if(!customSubjects.some(item=>teacherSubjectKey(item)===key))customSubjects.push(subject);
+   if(!key||seen.has(key))return;
+   seen.add(key);
+   subjects.push(subject);
  });
- return [...fixed,...(customSubjects.length?customSubjects:["Other"])];
+ return subjects;
 }
 
 function resultSubjects(){return [...OFFICIAL_REPORT_SUBJECTS]}
@@ -499,7 +501,8 @@ async function teacherBuildOfficialReportHtml(student,year,term){
  if(!student)return"";
  if(!classes().some(c=>String(c).trim().toLowerCase()===String(student.className||"").trim().toLowerCase()))throw new Error("Unauthorized student access.");
 
- const subjectList=teacherReportSubjectsForStudent(student.studentId,year,term),canonicalResults=canonicalResultsForStudent(student.studentId,year,term);
+ const canonicalResults=canonicalResultsForStudent(student.studentId,year,term);
+ const subjectList=teacherReportSubjectsForStudent(student.studentId,year,term);
  const historicalClass=canonicalResults.map(r=>String(r.Class||r["Class"]||"").trim()).find(Boolean)||"";
  const promotionYearMatch=String(student.promotionAcademicYear||"").trim()===String(year||"").trim();
  const cls=historicalClass||(promotionYearMatch?String(student.previousClass||"").trim():"")||student.className;
@@ -509,7 +512,7 @@ async function teacherBuildOfficialReportHtml(student,year,term){
  const rows=subjectList.map(sub=>{
    const r=resultFor(student.studentId,sub,year,term),cs=r?.["Class Score"]??"",es=r?.["Exam Score"]??"",t=r?Number(r["Total Marks"]??(Number(cs||0)+Number(es||0))):"";
    return `<tr><td>${esc(sub)}</td><td>${esc(cs)}</td><td>${esc(es)}</td><td>${esc(t)}</td><td>${r?esc(overallPosition):""}</td><td>${esc(r?.Remarks||"")}</td></tr>`
- }).join("");
+ }).join("")||'<tr><td colspan="6" style="text-align:center">No subjects have been recorded for this student for the selected term.</td></tr>';
 
  const att=state.attendance.filter(a=>String(a["Student ID"]||"")===student.studentId&&String(a["Attendance Date"]||a.Date||"").trim()),recordedPresentDays=teacherAttendancePresentDates(student.studentId).length,presentDays=teacherAttendanceReportOverride(student.studentId,year,term)??recordedPresentDays,markedDays=teacherAttendanceFinalOutOf(student.studentId,year,term);
  const fees=state.reportFees.filter(f=>teacherFeeIdKey(teacherFeeStudentId(f))===teacherFeeIdKey(student.studentId)&&teacherFeePeriodMatches(f,year,term));
