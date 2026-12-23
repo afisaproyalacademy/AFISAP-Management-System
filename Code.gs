@@ -640,22 +640,37 @@ function teacherPortalRecalculatePositions(className,subject,year,term){
     previousTotal=x.total;
   });
 
-  let updated=0;
-  const positionValues=data.slice(1).map(row=>[row[idx['Position']]]);
+  // Write only rows whose position actually changed. The previous version
+  // rewrote the entire Position column on every save, including unrelated
+  // classes and historical terms. That created large, unnecessary writes.
+  const changedRows=[];
   rowsByStudent.forEach((rows,sid)=>{
     const next=positions.get(sid)||'';
     rows.forEach(rowNumber=>{
-      const arrayIndex=rowNumber-2;
-      if(arrayIndex>=0&&String(data[rowNumber-1][idx['Position']]||'')!==next){
-        positionValues[arrayIndex][0]=next;
-        updated++;
+      const current=String(data[rowNumber-1][idx['Position']]||'');
+      if(current!==next){
+        changedRows.push({rowNumber:rowNumber,value:next});
       }
     });
   });
+  changedRows.sort((a,b)=>a.rowNumber-b.rowNumber);
 
-  if(positionValues.length){
-    sheet.getRange(2,idx['Position']+1,positionValues.length,1).setValues(positionValues);
-  }
+  // Coalesce adjacent rows into a single setValues call.
+  let updated=0,blockStart=0,block=[];
+  const flushPositionBlock=()=>{
+    if(!block.length)return;
+    sheet.getRange(blockStart,idx['Position']+1,block.length,1)
+      .setValues(block.map(item=>[item.value]));
+    updated+=block.length;
+    block=[];
+  };
+  changedRows.forEach(item=>{
+    if(!block.length){blockStart=item.rowNumber;block=[item];return;}
+    const expected=blockStart+block.length;
+    if(item.rowNumber===expected){block.push(item);}
+    else{flushPositionBlock();blockStart=item.rowNumber;block=[item];}
+  });
+  flushPositionBlock();
 
   const positionObject={};
   positions.forEach((value,key)=>{positionObject[String(key)]=value;});
@@ -668,24 +683,29 @@ function teacherPortalSafeUpsert(sheetName,idField,idValue,data){
   if(idIndex<0)return {success:false,error:'Required field not found: '+idField};
 
   const found=findRowByField(sheet,idField,String(idValue));
+  const row=headers.map(header=>
+    data[header]!==undefined&&data[header]!==null?data[header]:''
+  );
+
   if(found){
+    // Preserve columns omitted by older clients while applying all supplied
+    // fields in one rectangular write instead of many individual setValue calls.
+    const current=sheet.getRange(found.rowNumber,1,1,headers.length).getValues()[0];
     headers.forEach((header,index)=>{
-      if(data[header]!==undefined&&header!==idField){
-        sheet.getRange(found.rowNumber,index+1).setValue(data[header]);
+      if(Object.prototype.hasOwnProperty.call(data,header) && header!==idField){
+        current[index]=data[header]===undefined||data[header]===null?'':data[header];
       }
     });
+    sheet.getRange(found.rowNumber,1,1,headers.length).setValues([current]);
     return {success:true,message:'Record updated successfully.'};
   }
 
-  const nextRow=sheet.getLastRow()+1;
-  if(nextRow>sheet.getMaxRows()){
-    teacherPortalCellPreflight(sheet,1,0,'adding one record row');
-    sheet.insertRowsAfter(sheet.getMaxRows(),1);
-  }
-  const row=headers.map(header=>data[header]!==undefined&&data[header]!==null?data[header]:'');
-  sheet.getRange(nextRow,1,1,headers.length).setValues([row]);
-  return {success:true,message:'Record created successfully.'};
+  const rowNumber=afisapSafeAppendExistingSheetRow(
+    sheet,headers,data,'adding one '+sheetName+' record'
+  );
+  return {success:true,message:'Record created successfully.',rowNumber:rowNumber};
 }
+
 function teacherPortalSaveResult(request,teacher){
   const d=request.data||{},className=String(d.className||'').trim(),subject=teacherPortalCanonicalSubject(d.subject);
   if(!teacherPortalAllowedClass(teacher,className))return {success:false,error:'This class is not assigned to this teacher.'};
@@ -2122,9 +2142,11 @@ function createRecord(request) {
     headers.forEach(header=>dataByHeader[header]=afisapFeeValueForHeader(header,request.data));
     newRow=afisapSafeAppendExistingSheetRow(sheet,headers,dataByHeader,'adding one Fees record');
   } else {
-    const row = headers.map(header => request.data[header] !== undefined && request.data[header] !== null ? request.data[header] : '');
-    sheet.appendRow(row);
-    newRow=sheet.getLastRow();
+    // Reuse a pre-allocated blank row where possible. Only request additional
+    // rows after the workbook-wide capacity check has passed.
+    newRow=afisapSafeAppendExistingSheetRow(
+      sheet,headers,request.data,'adding a new '+request.sheet+' record'
+    );
   }
   const currentHeaders = getHeaders(sheet);
   const savedRow = sheet.getRange(newRow,1,1,currentHeaders.length).getValues()[0];
@@ -2930,31 +2952,15 @@ function afisapSaveReportCardDatesFast_(request){
 }
 
 function ensureAcademicSettingsFields(){
-  const sheet=getAllowedSheet('Academic Settings');
-  const required=['Setting ID','Academic Year','Term','Vacation Date','Opening Date','Last Updated'];
-  let headers=getHeaders(sheet);
-  required.forEach(field=>{
-    if(headers.indexOf(field)===-1){
-      sheet.insertColumnAfter(sheet.getLastColumn());
-      sheet.getRange(1,sheet.getLastColumn()).setValue(field);
-      headers=getHeaders(sheet);
-    }
-  });
-  return sheet;
+  // Preserve the live workbook schema. Never add columns automatically:
+  // one extra column on a large sheet can consume millions of workbook cells.
+  return getAllowedSheet('Academic Settings');
 }
 
 function ensureTeachersFields(){
-  const sheet=getAllowedSheet('Teachers');
-  const required=['Date of Birth','Ghana Card'];
-  let headers=getHeaders(sheet);
-  required.forEach(field=>{
-    if(headers.indexOf(field)===-1){
-      sheet.insertColumnAfter(sheet.getLastColumn());
-      sheet.getRange(1,sheet.getLastColumn()).setValue(field);
-      headers=getHeaders(sheet);
-    }
-  });
-  return sheet;
+  // Optional profile fields are handled through the existing row schema and
+  // Script Properties fallback. Normal reads/saves must not expand this sheet.
+  return getAllowedSheet('Teachers');
 }
 
 function ensureStudentRollFields(){
@@ -3285,21 +3291,10 @@ function driveUpload(request) {
         var ghanaCardIndex = staffHeaders.indexOf('Ghana Card');
         var ghanaCardUrlIndex = staffHeaders.indexOf('Ghana Card URL');
 
-        // If a Ghana Card column does not exist yet, append it automatically.
-        if (category === 'staff-documents' && ghanaCardIndex === -1) {
-          staffSheet.insertColumnAfter(staffSheet.getLastColumn());
-          staffSheet.getRange(1, staffSheet.getLastColumn()).setValue('Ghana Card');
-          staffHeaders = getHeaders(staffSheet);
-          ghanaCardIndex = staffHeaders.indexOf('Ghana Card');
-        }
-
-        if (category === 'staff-documents' && ghanaCardUrlIndex === -1) {
-          staffSheet.insertColumnAfter(staffSheet.getLastColumn());
-          staffSheet.getRange(1, staffSheet.getLastColumn()).setValue('Ghana Card URL');
-          staffHeaders = getHeaders(staffSheet);
-          ghanaCardUrlIndex = staffHeaders.indexOf('Ghana Card URL');
-        }
-
+        // Do not add Teachers columns during an upload. If the legacy workbook
+        // has no document columns, keep the file reference in Script Properties.
+        // This preserves the existing sheet structure and avoids a workbook-wide
+        // cell allocation increase.
         if (category === 'staff-passports' && staffPhotoIndex !== -1) {
           staffSheet.getRange(staffMatch.rowNumber, staffPhotoIndex + 1).setValue(fileId);
         }
@@ -3309,6 +3304,13 @@ function driveUpload(request) {
         if (category === 'staff-documents' && ghanaCardUrlIndex !== -1) {
           staffSheet.getRange(staffMatch.rowNumber, ghanaCardUrlIndex + 1)
             .setValue('https://drive.google.com/uc?export=view&id=' + fileId);
+        }
+
+        if (category === 'staff-documents' && (ghanaCardIndex === -1 || ghanaCardUrlIndex === -1)) {
+          var staffExtras = teacherPortalProfileExtras_(studentId);
+          staffExtras.ghanaCardDocumentFileId = fileId;
+          staffExtras.ghanaCardDocumentUrl = 'https://drive.google.com/uc?export=view&id=' + fileId;
+          teacherPortalSaveProfileExtras_(studentId, staffExtras);
         }
 
         var staffUpdatedIndex = staffHeaders.indexOf('Last Updated');
